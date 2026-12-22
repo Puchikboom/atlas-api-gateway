@@ -1,0 +1,33 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet build backend/AtlasGateway.csproj -c Release
+      - run: |
+          python3 tests/upstream.py > upstream.log 2>&1 &
+          upstream=$!
+          dotnet run --project backend/AtlasGateway.csproj -c Release --no-build > api.log 2>&1 &
+          gateway=$!
+          trap 'kill "$upstream" "$gateway" || true; cat api.log' EXIT
+          for attempt in $(seq 1 40); do
+            if curl --silent --fail http://127.0.0.1:5090/health; then break; fi
+            sleep 1
+          done
+          python3 tests/integration.py
